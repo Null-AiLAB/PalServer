@@ -8,7 +8,8 @@ import type { AppSettings } from '../shared/types';
 
 const DEFAULTS: AppSettings = {
   autoRestart: false,
-  perfFlags: true,
+  legacyPerfFlags: false,
+  gamePort: 8211,
   restApiEnabled: true,
   restApiPort: 8212,
   backupKeep: 20,

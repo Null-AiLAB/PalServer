@@ -114,7 +114,9 @@ export interface AppSettings {
   steamCmdDir?: string;
   launchArgs?: string;
   autoRestart?: boolean;
-  perfFlags?: boolean;
+  perfFlags?: boolean; // legacy (v0.2.x, default on). Ignored since v1.0 docs advise against the flags.
+  legacyPerfFlags?: boolean; // opt-in: -useperfthreads -NoAsyncLoadingThread -UseMultithreadForDS
+  gamePort?: number; // UDP listen port passed as -port= (default 8211). PublicPort in the ini is only advertised.
   publicLobby?: boolean; // append -publiclobby (list on the community browser)
   restApiEnabled?: boolean;
   restApiPort?: number;

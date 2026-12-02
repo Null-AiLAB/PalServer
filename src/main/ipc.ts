@@ -6,10 +6,10 @@ import os from 'node:os';
 import fs from 'node:fs';
 import type { AppSettings, PalOptions } from '../shared/types';
 import { serverManager } from './server-manager';
-import { playitManager } from './playit-manager';
+import { decodeSecret, playitManager } from './playit-manager';
 import { PalworldConfig, readRawConfig, writeRawConfig } from './palworld-config';
 import { readSettings, writeSettings } from './settings';
-import { isInstalled, serverDir } from './paths';
+import { defaultConfigFile, isInstalled, serverDir } from './paths';
 import { checkForUpdates, downloadUpdate, quitAndInstall } from './updater';
 import * as rest from './rest-api';
 import { sampleMetrics } from './metrics';
@@ -147,7 +147,21 @@ export function registerIpc(getWindow: GetWindow): void {
   ipcMain.handle('server:deleteWorld', () => serverManager.deleteWorldData());
 
   // config (PalWorldSettings.ini)
-  ipcMain.handle('config:get', () => PalworldConfig.load().toObject());
+  // Show every key the installed server knows about: keys that a server update
+  // added to DefaultPalWorldSettings.ini are missing from an older
+  // PalWorldSettings.ini and would otherwise be invisible in the settings tab.
+  ipcMain.handle('config:get', () => {
+    const active = PalworldConfig.load().toObject();
+    try {
+      if (fs.existsSync(defaultConfigFile())) {
+        const defaults = PalworldConfig.fromText(fs.readFileSync(defaultConfigFile(), 'utf-8')).toObject();
+        for (const [k, v] of Object.entries(defaults)) if (!(k in active)) active[k] = v;
+      }
+    } catch {
+      /* show what we have */
+    }
+    return active;
+  });
   ipcMain.handle('config:set', (_e, patch: PalOptions) => {
     try {
       const cfg = PalworldConfig.load();
@@ -161,8 +175,14 @@ export function registerIpc(getWindow: GetWindow): void {
   });
 
   // app settings
-  ipcMain.handle('settings:get', () => readSettings());
-  ipcMain.handle('settings:set', (_e, patch: Partial<AppSettings>) => writeSettings(patch));
+  // playitSecret is stored encrypted; the renderer gets the plain value back for
+  // its input field, and may only change it through playit:setSecret.
+  const forRenderer = (s: AppSettings): AppSettings => ({ ...s, playitSecret: decodeSecret(s.playitSecret) });
+  ipcMain.handle('settings:get', () => forRenderer(readSettings()));
+  ipcMain.handle('settings:set', (_e, patch: Partial<AppSettings>) => {
+    const { playitSecret: _ignored, ...safe } = patch;
+    return forRenderer(writeSettings(safe));
+  });
 
   // raw ini editing
   ipcMain.handle('config:getRaw', () => readRawConfig());

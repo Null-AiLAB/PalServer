@@ -91,7 +91,8 @@ export default function App() {
   // manager (app) settings
   const [launchArgs, setLaunchArgs] = useState('');
   const [autoRestart, setAutoRestart] = useState(false);
-  const [perfFlags, setPerfFlags] = useState(true);
+  const [legacyPerfFlags, setLegacyPerfFlags] = useState(false);
+  const [gamePort, setGamePort] = useState(8211);
   const [publicLobby, setPublicLobby] = useState(false);
   const [restApiPort, setRestApiPort] = useState(REST_PORT_DEFAULT);
   const [managerMsg, setManagerMsg] = useState('');
@@ -136,7 +137,8 @@ export default function App() {
       setPlayitAuto(!!s.playitAutoStart);
       setLaunchArgs(s.launchArgs ?? '');
       setAutoRestart(!!s.autoRestart);
-      setPerfFlags(s.perfFlags !== false);
+      setLegacyPerfFlags(s.legacyPerfFlags === true);
+      setGamePort(s.gamePort ?? 8211);
       setPublicLobby(!!s.publicLobby);
       setRestApiPort(s.restApiPort ?? REST_PORT_DEFAULT);
       setSecret(s.playitSecret ?? '');
@@ -225,7 +227,7 @@ export default function App() {
 
   const saveManager = () =>
     withBusy(async () => {
-      await api.setSettings({ launchArgs, autoRestart, perfFlags, publicLobby, restApiPort });
+      await api.setSettings({ launchArgs, autoRestart, legacyPerfFlags, publicLobby, restApiPort, gamePort });
       setManagerMsg('保存しました。次回の起動から反映されます。');
       setTimeout(() => setManagerMsg(''), 3000);
     });
@@ -823,9 +825,26 @@ export default function App() {
                   <input
                     value={launchArgs}
                     onChange={(e) => setLaunchArgs(e.target.value)}
-                    placeholder="例: -useperfthreads -NoAsyncLoadingThread"
+                    placeholder="例: -logformat=json"
                     className="rounded bg-neutral-900 px-3 py-2 ring-1 ring-neutral-800 focus:ring-sky-600"
                   />
+                </label>
+                <label className="flex flex-col gap-1 text-sm">
+                  <span className="text-neutral-400">待ち受けポート（-port、UDP）</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={65535}
+                    value={gamePort}
+                    onChange={(e) => {
+                      const n = Number(e.target.value);
+                      if (e.target.value.trim() !== '' && Number.isInteger(n) && n >= 1 && n <= 65535) setGamePort(n);
+                    }}
+                    className="w-40 rounded bg-neutral-900 px-3 py-2 ring-1 ring-neutral-800 focus:ring-sky-600"
+                  />
+                  <span className="text-xs text-neutral-500">
+                    通常は 8211。サーバー設定の「公開ポート」は外部に知らせる番号で、待ち受けは変わりません。
+                  </span>
                 </label>
                 <label className="flex items-center gap-2 text-sm text-neutral-300">
                   <input
@@ -840,14 +859,15 @@ export default function App() {
                   <span className="flex items-center gap-2">
                     <input
                       type="checkbox"
-                      checked={perfFlags}
-                      onChange={(e) => setPerfFlags(e.target.checked)}
+                      checked={legacyPerfFlags}
+                      onChange={(e) => setLegacyPerfFlags(e.target.checked)}
                       className="h-4 w-4 accent-sky-600"
                     />
-                    パフォーマンス最適化フラグを付与する（推奨）
+                    旧来のマルチスレッド最適化フラグを付与する
                   </span>
                   <span className="ml-6 text-xs text-neutral-500">
-                    -useperfthreads -NoAsyncLoadingThread -UseMultithreadForDS を起動時に自動付与します。
+                    -useperfthreads -NoAsyncLoadingThread -UseMultithreadForDS を付与します。公式ドキュメントでは
+                    v1.0 以降は付けないほうが性能向上が期待できるとされているため、通常はオフのままにしてください。
                   </span>
                 </label>
                 <label className="flex flex-col gap-1 text-sm text-neutral-300">
@@ -948,7 +968,7 @@ export default function App() {
                 <h2 className="font-medium">playit.gg 外部公開</h2>
               </div>
               <p className="mb-3 text-sm text-neutral-400">
-                ポート開放不要で友人が接続できます。playit.gg のダッシュボードで「UDP / 127.0.0.1:8211」の
+                ポート開放不要で友人が接続できます。playit.gg のダッシュボードで「UDP / 127.0.0.1:{gamePort}」の
                 トンネルを作成し、シークレットキーをここに貼り付けてください。
               </p>
               <div className="flex gap-2">
@@ -1033,7 +1053,7 @@ export default function App() {
                 <p className="text-sm text-neutral-500">playit を有効化すると案内文を生成できます。</p>
               )}
               <p className="mt-3 text-xs text-neutral-500">
-                同じ家(LAN)からの確認用アドレス: <span className="font-mono">{lan}:8211</span>
+                同じ家(LAN)からの確認用アドレス: <span className="font-mono">{lan}:{gamePort}</span>
               </p>
             </section>
           </div>

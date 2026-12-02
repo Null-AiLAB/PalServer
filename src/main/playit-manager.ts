@@ -1,5 +1,5 @@
 // playit.gg agent manager. The tunnel itself is configured on the playit.gg
-// dashboard to point at 127.0.0.1:8211 (UDP) for Palworld. This module just
+// dashboard to point at 127.0.0.1:<listen port, default 8211> (UDP) for Palworld. This module just
 // downloads the agent and runs `playit --secret <key>`, then detects the
 // assigned public address from its output.
 //
@@ -35,7 +35,7 @@ function encodeSecret(secret: string): string {
   if (safeStorage.isEncryptionAvailable()) return 'enc:' + safeStorage.encryptString(secret).toString('base64');
   return secret;
 }
-function decodeSecret(stored: string | undefined): string {
+export function decodeSecret(stored: string | undefined): string {
   if (!stored) return '';
   if (!stored.startsWith('enc:')) return stored; // v0.1 plaintext
   try {

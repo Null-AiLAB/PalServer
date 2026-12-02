@@ -328,8 +328,11 @@ class ServerManager extends EventEmitter {
       );
     }
 
+    // The listen port is the app's gamePort, NOT the ini's PublicPort: PublicPort
+    // is only what a community server advertises (e.g. a playit.gg public port).
+    const gp = Number(s.gamePort);
     return {
-      port: cfg.getNumber('PublicPort', 8211),
+      port: Number.isInteger(gp) && gp >= 1 && gp <= 65535 ? gp : 8211,
       players: cfg.getNumber('ServerPlayerMaxNum', 32),
     };
   }
@@ -388,8 +391,9 @@ class ServerManager extends EventEmitter {
     // The listening port comes from -port= (PublicPort in the ini is only advertised).
     if (!hasValue(extra, 'port')) extra.push(`-port=${plan.port}`);
     if (!hasValue(extra, 'players')) extra.push(`-players=${plan.players}`);
-    // Standard recommended performance trio for dedicated servers.
-    if (settings.perfFlags !== false) {
+    // The old "performance trio". Official docs (v1.0+): performance is expected
+    // to be better WITHOUT these, so they are opt-in now.
+    if (settings.legacyPerfFlags === true) {
       for (const f of ['-useperfthreads', '-NoAsyncLoadingThread', '-UseMultithreadForDS']) {
         if (!has(extra, f)) extra.push(f);
       }

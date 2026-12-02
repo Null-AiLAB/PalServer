@@ -1,6 +1,10 @@
 // Japanese labels + UI control metadata for PalWorldSettings options.
-// Labels/behaviour are based on the official server guide (v0.7.2, game 0.7.3):
-// https://docs.palworldgame.com/ja/settings-and-operation/configuration/
+// Labels/behaviour follow the official server guide v1.0.4:
+//   https://docs.palworldgame.com/ja/settings-and-operation/configuration
+//   https://docs.palworldgame.com/ja/settings-and-operation/pvp
+// Keys that exist in older ini files but are NOT in the 1.0.4 docs are kept,
+// moved to "その他", and marked with UNDOCUMENTED (they may be deprecated or
+// reserved; the docs do not say which).
 // Slider ranges mirror the in-game world settings where practical; values
 // outside a slider's range are still accepted (the slider auto-expands).
 
@@ -32,6 +36,8 @@ export const GROUP_LABELS: Record<Group, string> = {
   other: 'その他・詳細（手入力）',
 };
 
+const UNDOCUMENTED = '公式の設定一覧（1.0.4）に記載がない項目です。効果は保証されません。';
+
 const rate = (min: number, max: number, help?: string): FieldMeta => ({
   label: '',
   group: 'balance',
@@ -61,7 +67,12 @@ export const CONFIG_META: Record<string, FieldMeta> = {
     help: 'REST API 認証・アプリからの停止/操作に必要です。例: Kx7-3pR9mq',
   },
   ServerPlayerMaxNum: { label: '最大参加人数', group: 'server', control: 'slider', min: 1, max: 32, step: 1, help: 'ハード上限は 32。近づくほど負荷が増えます。' },
-  PublicPort: { label: '公開ポート', group: 'server', control: 'number', help: '通常は 8211。' },
+  PublicPort: {
+    label: '公開ポート',
+    group: 'server',
+    control: 'number',
+    help: '外部に知らせるポート番号（コミュニティサーバー用）。待ち受けポートは変わりません（マネージャー設定の「待ち受けポート」で変更）。',
+  },
   PublicIP: {
     label: '公開IP',
     group: 'server',
@@ -152,7 +163,7 @@ export const CONFIG_META: Record<string, FieldMeta> = {
   BlockRespawnTime: { label: 'リスポーン待機時間（秒）', group: 'balance', control: 'number' },
   RespawnPenaltyDurationThreshold: { label: '連続死亡ペナルティ判定（秒）', group: 'balance', control: 'number' },
   PalEggDefaultHatchingTime: { label: 'キョダイタマゴ孵化時間（時間）', group: 'balance', control: 'number', help: '実時間。既定72は長いので下げる人が多い。0で即時。' },
-  SupplyDropSpan: { label: '補給物資の投下間隔（分）', group: 'balance', control: 'number', help: '専用サーバーでは無視される（180のまま）との報告が多い項目です。' },
+  SupplyDropSpan: { label: '隕石・補給物資の投下間隔（分）', group: 'balance', control: 'number' },
   GuildPlayerMaxNum: { label: 'ギルド最大人数', group: 'balance', control: 'slider', min: 1, max: 100, step: 1 },
   GuildRejoinCooldownMinutes: { label: 'ギルド再加入クールタイム（分）', group: 'balance', control: 'number' },
   DenyTechnologyList: {
@@ -162,7 +173,8 @@ export const CONFIG_META: Record<string, FieldMeta> = {
     help: '習得を禁止するテクノロジーID。',
     example: '例: ("PALBOX","RepairBench")',
   },
-  MonsterFarmActionSpeedRate: { ...rate(0.1, 5, '牧場/放牧での生産速度。'), label: '牧場の生産速度倍率' },
+  MonsterFarmActionSpeedRate: { ...rate(0.1, 5, '放牧によるアイテム生産速度。'), label: '放牧の生産速度倍率' },
+  FishingDifficultyRate: { ...rate(0.1, 1, '公式の範囲は 0.1〜1.0。'), label: '釣りの難易度' },
   bAdditionalDropItemWhenPlayerKillingInPvPMode: { label: 'PvPキル時に専用アイテムをドロップ', group: 'balance', control: 'toggle' },
   AdditionalDropItemNumWhenPlayerKillingInPvPMode: { label: 'PvPキル時ドロップ数', group: 'balance', control: 'number' },
   AdditionalDropItemWhenPlayerKillingInPvPMode: {
@@ -175,14 +187,20 @@ export const CONFIG_META: Record<string, FieldMeta> = {
   // ---- ゲーム機能（トグル中心） ----
   Difficulty: {
     label: '難易度',
-    group: 'feature',
+    group: 'other',
     control: 'select',
     options: ['None', 'Casual', 'Normal', 'Hard'],
-    help: '専用サーバーでは現状ほぼ機能しません（None のままで各倍率がそのまま効きます）。',
+    help: `${UNDOCUMENTED} None のままにしておくのが無難です。`,
   },
   bIsPvP: { label: 'PvP を許可', group: 'feature', control: 'toggle', help: 'PvPには本項目＋プレイヤー間ダメージ＋他ギルド攻撃の3つを全てオンにする必要があります。' },
-  bEnableDefenseOtherGuildPlayer: { label: '拠点で他ギルドを攻撃（PvP必須）', group: 'feature', control: 'toggle', help: 'PvP有効化に必要な3つ目のトグル。' },
-  EnablePredatorBossPal: { label: '徘徊ボス（プレデター）を有効化', group: 'feature', control: 'toggle' },
+  bEnableDefenseOtherGuildPlayer: {
+    label: '拠点パルが他ギルドのプレイヤーを迎撃（PvP必須）',
+    group: 'feature',
+    control: 'toggle',
+    help: 'PvP有効化に必要な3つのうちの1つ（公式PvPページ）。',
+  },
+  EnablePredatorBossPal: { label: '徘徊ボス（プレデター）を有効化', group: 'other', control: 'toggle', help: UNDOCUMENTED },
+  bAllowEnemyCampSpawnNearBaseCamp: { label: '拠点の近くでもエネミー拠点の生成を許可', group: 'feature', control: 'toggle' },
   bEnableInvaderEnemy: { label: '襲撃（侵入者）を有効化', group: 'feature', control: 'toggle' },
   bEnableFastTravel: { label: 'ファストトラベルを有効化', group: 'feature', control: 'toggle' },
   bEnableFastTravelOnlyBaseCamp: { label: 'ファストトラベルを拠点間のみに制限', group: 'feature', control: 'toggle' },
@@ -190,7 +208,12 @@ export const CONFIG_META: Record<string, FieldMeta> = {
   bExistPlayerAfterLogout: { label: 'ログアウト後もその場に残る', group: 'feature', control: 'toggle' },
   bShowPlayerList: { label: '参加者一覧を表示（ESC画面）', group: 'feature', control: 'toggle' },
   bBuildAreaLimit: { label: 'ファストトラベル付近の建築を禁止', group: 'feature', control: 'toggle' },
-  bInvisibleOtherGuildBaseCampAreaFX: { label: '拠点範囲の表示', group: 'feature', control: 'toggle' },
+  bInvisibleOtherGuildBaseCampAreaFX: {
+    label: '他ギルドの拠点範囲を非表示',
+    group: 'feature',
+    control: 'toggle',
+    help: 'オンで非表示。PvPでは見えるようにオフが推奨されています。',
+  },
   bHardcore: { label: 'ハードコア（死亡でリスポーン不可）', group: 'feature', control: 'toggle' },
   bCharacterRecreateInHardcore: { label: 'ハードコア死亡時にキャラ再作成', group: 'feature', control: 'toggle' },
   bAllowEnhanceStat_Attack: { label: 'ステ振り: 攻撃を許可', group: 'feature', control: 'toggle' },
@@ -217,18 +240,25 @@ export const CONFIG_META: Record<string, FieldMeta> = {
   VoiceChatMaxVolumeDistance: { label: 'ボイス最大音量の距離', group: 'feature', control: 'number', help: 'この距離までは減衰しません。' },
   VoiceChatZeroVolumeDistance: { label: 'ボイス音量ゼロの距離', group: 'feature', control: 'number', help: 'この距離で音量が0になります。' },
 
-  // 既定iniに存在するが公式表に無い一般的なトグル
-  bEnablePlayerToPlayerDamage: { label: 'プレイヤー間ダメージ', group: 'feature', control: 'toggle' },
-  bEnableFriendlyFire: { label: 'フレンドリーファイア', group: 'feature', control: 'toggle' },
-  bEnableNonLoginPenalty: { label: '未ログインペナルティ', group: 'feature', control: 'toggle' },
-  bEnableAimAssistPad: { label: 'エイムアシスト（パッド）', group: 'feature', control: 'toggle' },
-  bEnableAimAssistKeyboard: { label: 'エイムアシスト（キーボード）', group: 'feature', control: 'toggle' },
+  // 設定一覧には無いが、公式PvPページに記載がある項目
+  bEnablePlayerToPlayerDamage: {
+    label: 'プレイヤー間ダメージ',
+    group: 'feature',
+    control: 'toggle',
+    help: 'PvP有効化に必要な3つのうちの1つ（公式PvPページ）。',
+  },
   bCanPickupOtherGuildDeathPenaltyDrop: { label: '他ギルドのデスドロップ回収可', group: 'feature', control: 'toggle' },
-  bActiveUNKO: { label: '落とし物(UNKO)表現を有効化', group: 'feature', control: 'toggle' },
+  bEnableAimAssistPad: { label: 'エイムアシスト（パッド）', group: 'feature', control: 'toggle' },
+
+  // 公式ドキュメント（1.0.4）に記載がない項目
+  bEnableFriendlyFire: { label: 'フレンドリーファイア', group: 'other', control: 'toggle', help: UNDOCUMENTED },
+  bEnableNonLoginPenalty: { label: '未ログインペナルティ', group: 'other', control: 'toggle', help: UNDOCUMENTED },
+  bEnableAimAssistKeyboard: { label: 'エイムアシスト（キーボード）', group: 'other', control: 'toggle', help: UNDOCUMENTED },
+  bActiveUNKO: { label: '落とし物(UNKO)表現を有効化', group: 'other', control: 'toggle', help: UNDOCUMENTED },
 
   // ---- パフォーマンス ----
-  BaseCampMaxNumInGuild: { label: 'ギルドあたり最大拠点数', group: 'perf', control: 'slider', min: 1, max: 10, step: 1, help: '大きいほど負荷増。' },
-  BaseCampWorkerMaxNum: { label: '拠点あたり最大パル数', group: 'perf', control: 'slider', min: 1, max: 50, step: 1, help: 'ハード上限50。ただし15より上が反映されない不具合報告あり。' },
+  BaseCampMaxNumInGuild: { label: 'ギルドあたり最大拠点数', group: 'perf', control: 'slider', min: 1, max: 10, step: 1, help: '既定4・最大10。大きいほど負荷増。' },
+  BaseCampWorkerMaxNum: { label: '拠点あたり最大パル数', group: 'perf', control: 'slider', min: 1, max: 50, step: 1, help: '最大50。大きいほど負荷増。' },
   MaxBuildingLimitNum: { label: 'プレイヤーごとの建築数上限', group: 'perf', control: 'number', help: '0 で無制限。' },
   ItemContainerForceMarkDirtyInterval: { label: 'コンテナ同期間隔（秒）', group: 'perf', control: 'number' },
   ServerReplicatePawnCullDistance: {
@@ -238,6 +268,7 @@ export const CONFIG_META: Record<string, FieldMeta> = {
     min: 5000,
     max: 15000,
     step: 500,
+    help: '公式の範囲は 5000〜15000。',
   },
   PhysicsActiveDropItemMaxNum: {
     label: '物理挙動する落下アイテム上限',
@@ -246,18 +277,18 @@ export const CONFIG_META: Record<string, FieldMeta> = {
     help: '1.0で追加。落下アイテムのラグ抑制に使えます。',
   },
 
-  // 公式表・実機(v0.7.3)で確認できた追加キー
-  WorkSpeedRate: { ...rate(0.1, 5, '拠点パルの作業速度。'), label: '作業速度倍率' },
-  AutoSaveSpan: { label: 'オートセーブ間隔（秒）', group: 'server', control: 'number', help: '既定30。大規模拠点では60〜120にするとカクつき軽減。' },
-  DropItemMaxNum: { label: '地面アイテムの総数上限', group: 'perf', control: 'number', help: 'ラグ対策に下げる。既定3000。' },
-  DropItemMaxNum_UNKO: { label: '落とし物(UNKO)の総数上限', group: 'perf', control: 'number' },
-  DropItemAliveMaxHours: { label: '地面アイテムの保持時間（時間）', group: 'balance', control: 'number' },
-  BaseCampMaxNum: { label: 'ワールド全体の拠点上限', group: 'perf', control: 'number', help: '全ギルド合計。既定128。' },
-  CoopPlayerMaxNum: { label: 'co-op最大人数', group: 'other', control: 'number', help: '招待プレイ用。専用サーバーでは無視されます。' },
-  bUseAuth: { label: 'Steam認証を要求', group: 'server', control: 'toggle', help: 'LANテスト以外はオンのままに。' },
-  BanListURL: { label: 'BANリストURL', group: 'other', control: 'text', help: '既定は公式のグローバルBANリスト。' },
-  Region: { label: 'リージョン表記', group: 'server', control: 'text', help: '一覧に表示される地域ラベル（表示のみ）。' },
-  bIsMultiplay: { label: 'co-opフラグ（無視）', group: 'other', control: 'toggle', help: '専用サーバーでは無視されます。' },
+  // 公式ドキュメント（1.0.4）に記載がない項目（古いiniに残っていることがある）
+  WorkSpeedRate: { ...rate(0.1, 5, `拠点パルの作業速度。${UNDOCUMENTED}`), label: '作業速度倍率', group: 'other' },
+  AutoSaveSpan: { label: 'オートセーブ間隔（秒）', group: 'other', control: 'number', help: UNDOCUMENTED },
+  DropItemMaxNum: { label: '地面アイテムの総数上限', group: 'other', control: 'number', help: UNDOCUMENTED },
+  DropItemMaxNum_UNKO: { label: '落とし物(UNKO)の総数上限', group: 'other', control: 'number', help: UNDOCUMENTED },
+  DropItemAliveMaxHours: { label: '地面アイテムの保持時間（時間）', group: 'other', control: 'number', help: UNDOCUMENTED },
+  BaseCampMaxNum: { label: 'ワールド全体の拠点上限', group: 'perf', control: 'number', help: 'サーバー全体の拠点数。' },
+  CoopPlayerMaxNum: { label: 'co-op最大人数', group: 'other', control: 'number', help: UNDOCUMENTED },
+  bUseAuth: { label: '認証を要求', group: 'other', control: 'toggle', help: `${UNDOCUMENTED} 通常はオンのままにしてください。` },
+  BanListURL: { label: 'BANリストURL', group: 'other', control: 'text', help: UNDOCUMENTED },
+  Region: { label: 'リージョン表記', group: 'other', control: 'text', help: UNDOCUMENTED },
+  bIsMultiplay: { label: 'co-opフラグ', group: 'other', control: 'toggle', help: UNDOCUMENTED },
 };
 
 /** Resolve metadata for a key, falling back to a sensible control by value type. */
