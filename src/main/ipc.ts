@@ -20,14 +20,30 @@ import type { ScheduleEntry } from '../shared/types';
 
 type GetWindow = () => BrowserWindow | null;
 
+/** Adapters that are never the "same house" LAN (Docker, WSL, VPNs, VMs...). */
+const VIRTUAL_IF = /vethernet|docker|wsl|hyper-v|virtualbox|vmware|vpn|tailscale|zerotier|hamachi|radmin|loopback|wireguard|proton/i;
+
+function isPrivate(ip: string): boolean {
+  return /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip);
+}
+
+/** Best guess at the address friends on the same Wi-Fi/LAN should use. */
 function lanAddress(): string {
+  const cands: { ip: string; score: number }[] = [];
   const ifs = os.networkInterfaces();
   for (const name of Object.keys(ifs)) {
     for (const ni of ifs[name] ?? []) {
-      if (ni.family === 'IPv4' && !ni.internal) return ni.address;
+      if (ni.family !== 'IPv4' || ni.internal) continue;
+      let score = 0;
+      if (isPrivate(ni.address)) score += 2;
+      if (ni.address.startsWith('192.168.')) score += 1;
+      if (VIRTUAL_IF.test(name)) score -= 5;
+      if (ni.address.startsWith('169.254.')) score -= 5;
+      cands.push({ ip: ni.address, score });
     }
   }
-  return '127.0.0.1';
+  cands.sort((a, b) => b.score - a.score);
+  return cands[0]?.ip ?? '127.0.0.1';
 }
 
 export function registerIpc(getWindow: GetWindow): void {
@@ -137,7 +153,8 @@ export function registerIpc(getWindow: GetWindow): void {
       const cfg = PalworldConfig.load();
       cfg.apply(patch);
       cfg.save();
-      return { ok: true };
+      // values that were rejected (out of range etc.) come back as a message
+      return cfg.warnings.length ? { ok: true, error: cfg.warnings.join('\n') } : { ok: true };
     } catch (e) {
       return { ok: false, error: (e as Error).message };
     }
@@ -198,11 +215,19 @@ export function registerIpc(getWindow: GetWindow): void {
 
   // misc
   ipcMain.handle('system:lanAddress', () => lanAddress());
-  ipcMain.handle('app:openExternal', (_e, url: string) => shell.openExternal(url));
+  ipcMain.handle('app:openExternal', (_e, url: string) => {
+    if (!/^https?:\/\//i.test(url)) return;
+    return shell.openExternal(url);
+  });
 
   // in-app updates
   ipcMain.handle('app:getVersion', () => app.getVersion());
   ipcMain.handle('update:check', () => checkForUpdates());
   ipcMain.handle('update:download', () => downloadUpdate());
-  ipcMain.handle('update:install', () => quitAndInstall());
+  ipcMain.handle('update:install', async () => {
+    // save + stop the server before the installer replaces the app
+    await serverManager.shutdownForQuit();
+    playitManager.forceStop();
+    quitAndInstall();
+  });
 }

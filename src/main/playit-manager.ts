@@ -6,6 +6,7 @@
 // Adapted from bedrock-server-manager/src/main/playit-manager.ts
 // (MIT, Copyright (c) 2026 yuzum).
 
+import { safeStorage } from 'electron';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
@@ -27,6 +28,25 @@ function playitBinaryName(): string {
 function playitDownloadUrl(): string {
   return `https://github.com/playit-cloud/playit-agent/releases/latest/download/${playitAssetName()}`;
 }
+
+/** Secrets are stored encrypted (DPAPI on Windows) when available. */
+function encodeSecret(secret: string): string {
+  if (!secret) return '';
+  if (safeStorage.isEncryptionAvailable()) return 'enc:' + safeStorage.encryptString(secret).toString('base64');
+  return secret;
+}
+function decodeSecret(stored: string | undefined): string {
+  if (!stored) return '';
+  if (!stored.startsWith('enc:')) return stored; // v0.1 plaintext
+  try {
+    return safeStorage.decryptString(Buffer.from(stored.slice(4), 'base64'));
+  } catch {
+    return '';
+  }
+}
+
+// eslint-disable-next-line no-control-regex
+const ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]/g;
 
 const TUNNEL_RE = /\b([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:ply\.gg|playit\.gg))(?::(\d+))?\b/i;
 
@@ -63,7 +83,7 @@ class PlayitManager extends EventEmitter {
   }
 
   setSecret(secret: string): PlayitStatus {
-    writeSettings({ playitSecret: secret.trim() });
+    writeSettings({ playitSecret: encodeSecret(secret.trim()) });
     this.setState(this.state === 'connected' ? this.state : 'disabled', 'シークレットを保存しました。');
     return this.getStatus();
   }
@@ -96,7 +116,7 @@ class PlayitManager extends EventEmitter {
 
   async enable(): Promise<PlayitStatus> {
     if (this.child) return this.getStatus();
-    const secret = readSettings().playitSecret;
+    const secret = decodeSecret(readSettings().playitSecret);
     if (!secret) {
       this.setState('needs-secret', 'playit.gg のシークレットキーを設定してください。');
       return this.getStatus();
@@ -143,7 +163,10 @@ class PlayitManager extends EventEmitter {
     this.buf += chunk;
     const lines = this.buf.split(/\r?\n/);
     this.buf = lines.pop() ?? '';
-    for (const line of lines) if (line.trim()) this.parseLine(line);
+    for (const raw of lines) {
+      const line = raw.replace(ANSI_RE, '');
+      if (line.trim()) this.parseLine(line);
+    }
   }
   private parseLine(line: string): void {
     if (/InvalidAgentKey|Failed to create agent|Setup error/i.test(line)) {

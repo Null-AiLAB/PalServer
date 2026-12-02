@@ -21,7 +21,9 @@ function fileFor(date: string): string {
 
 export function appendLog(line: LogLine): void {
   try {
-    const date = new Date(line.ts).toISOString().slice(0, 10);
+    const d = new Date(line.ts);
+    // local date, so the file rolls over at local midnight (not 09:00 JST)
+    const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     if (!stream || streamDate !== date) {
       stream?.end();
       stream = fs.createWriteStream(fileFor(date), { flags: 'a' });
