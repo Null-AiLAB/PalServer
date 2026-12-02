@@ -194,6 +194,12 @@ export default function App() {
   };
 
   const setField = (key: string, value: PalOptionValue) => setDraft((d) => ({ ...d, [key]: value }));
+  // An emptied number field gives Number('') === 0; keep the previous value instead.
+  const setNumField = (key: string, raw: string) => {
+    if (raw.trim() === '') return;
+    const n = Number(raw);
+    if (Number.isFinite(n)) setField(key, n);
+  };
 
   const saveServerConfig = () =>
     withBusy(async () => {
@@ -203,7 +209,8 @@ export default function App() {
       }
       patch['RESTAPIEnabled'] = true;
       patch['RESTAPIPort'] = restApiPort;
-      await api.setConfig(patch);
+      const res = await api.setConfig(patch);
+      if (res.error) window.alert(`一部の値を保存しませんでした:\n${res.error}`);
       if ('AdminPassword' in draft) {
         await api.setSettings({
           restApiEnabled: true,
@@ -388,14 +395,14 @@ export default function App() {
               max={max}
               step={meta.step ?? 0.1}
               value={num}
-              onChange={(e) => setField(key, Number(e.target.value))}
+              onChange={(e) => setNumField(key, e.target.value)}
               className="flex-1 accent-sky-600"
             />
             <input
               type="number"
               step={meta.step ?? 0.1}
               value={num}
-              onChange={(e) => setField(key, Number(e.target.value))}
+              onChange={(e) => setNumField(key, e.target.value)}
               className="w-20 rounded bg-neutral-900 px-2 py-1 text-xs ring-1 ring-neutral-800"
             />
           </div>
@@ -411,7 +418,7 @@ export default function App() {
             type="number"
             step="any"
             value={typeof v === 'number' ? v : Number(v) || 0}
-            onChange={(e) => setField(key, Number(e.target.value))}
+            onChange={(e) => setNumField(key, e.target.value)}
             className="w-40 rounded bg-neutral-900 px-3 py-2 ring-1 ring-neutral-800 focus:ring-sky-600"
           />
           {meta.help && <span className="text-xs text-neutral-500">{meta.help}</span>}
@@ -1038,7 +1045,8 @@ export default function App() {
               <button
                 disabled={busy}
                 onClick={() => withBusy(async () => {
-                  await api.createBackup();
+                  const res = await api.createBackup();
+                  if (!res.ok) window.alert(`バックアップできませんでした: ${res.error ?? ''}`);
                   await refreshBackups();
                 })}
                 className="rounded bg-emerald-600 px-3 py-2 text-sm hover:bg-emerald-500 disabled:opacity-50"
@@ -1066,7 +1074,20 @@ export default function App() {
                   </div>
                   <button
                     disabled={busy}
-                    onClick={() => withBusy(() => api.restoreBackup(b.id))}
+                    onClick={() => {
+                      if (
+                        !window.confirm(
+                          `${b.name} に戻します。現在のセーブは自動でバックアップしてから置き換えます。よろしいですか？`,
+                        )
+                      ) {
+                        return;
+                      }
+                      void withBusy(async () => {
+                        const res = await api.restoreBackup(b.id);
+                        window.alert(res.ok ? '復元しました。' : `復元できませんでした: ${res.error ?? ''}`);
+                        await refreshBackups();
+                      });
+                    }}
                     className="rounded bg-neutral-800 px-3 py-1.5 text-xs hover:bg-neutral-700 disabled:opacity-50"
                   >
                     復元

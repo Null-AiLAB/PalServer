@@ -100,7 +100,7 @@ export default function SetupWizard({ onDone }: { onDone: () => void }) {
               />
             </label>
             <label className="flex flex-col gap-1 text-sm">
-              <span className="text-neutral-400">管理者パスワード（アプリの制御に必要・推奨）</span>
+              <span className="text-neutral-400">管理者パスワード（空欄なら自動で作成します）</span>
               <input
                 type="password"
                 value={adminPassword}
@@ -162,7 +162,7 @@ export default function SetupWizard({ onDone }: { onDone: () => void }) {
             <ul className="list-inside list-disc space-y-1 text-sm text-neutral-400">
               <li>「起動」ボタンでサーバーを開始できます。</li>
               <li>友人を招くには「ネットワーク」タブで playit.gg を設定してください（ポート開放不要）。</li>
-              <li>詳細な設定は「設定」タブ、または「INI編集」タブで調整できます。</li>
+              <li>詳細な設定は「サーバー設定」タブで調整できます。</li>
             </ul>
             <div className="flex justify-end">
               <button
