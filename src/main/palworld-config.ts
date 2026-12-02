@@ -1,14 +1,21 @@
 // Parser / serializer for Palworld's PalWorldSettings.ini.
 //
-// Palworld does NOT use a simple key=value file like Bedrock's server.properties.
 // All gameplay/server settings live on a single line:
 //
 //   [/Script/Pal.PalGameWorldSettings]
 //   OptionSettings=(Difficulty=None,ServerName="My Server",PublicPort=8211,...)
 //
-// This module round-trips that line: values you don't touch keep their exact
-// original text (e.g. float formatting like 1.000000), and only changed keys
-// are re-rendered. Replaces bedrock-server-manager/src/main/config-manager.ts.
+// Values you don't touch keep their exact original text (e.g. 1.000000) and
+// only changed keys are re-rendered.
+//
+// v0.2 changes:
+//  - Keys whose on-disk form is an unquoted token (enums like DeathPenalty=All,
+//    tuples like CrossplayPlatforms=(Steam,Xbox)) stay unquoted even when the
+//    key is missing from the file. Previously they were written as "All" /
+//    "(Steam,Xbox)", which Palworld does not accept.
+//  - Original line endings (CRLF) and BOM are preserved.
+//  - Invalid numbers (NaN / empty field) are rejected instead of becoming 0.
+//  - Writes are atomic (temp file + rename).
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,6 +29,33 @@ interface Entry {
 }
 
 const OPTION_RE = /OptionSettings\s*=\s*\((.*)\)\s*$/m;
+const SECTION = '[/Script/Pal.PalGameWorldSettings]';
+const SKELETON = `${SECTION}\nOptionSettings=(Difficulty=None,PublicPort=8211)\n`;
+
+/**
+ * Keys that Palworld stores as bare tokens, not quoted strings.
+ * Anything not listed here and not boolean/number is written quoted.
+ */
+const UNQUOTED_KEYS = new Set([
+  'Difficulty',
+  'RandomizerType',
+  'DeathPenalty',
+  'LogFormatType',
+  'CrossplayPlatforms',
+  'AllowConnectPlatform',
+]);
+
+/**
+ * Hard limits for keys where an out-of-range value breaks the server.
+ * (The renderer turns an emptied number field into 0; PublicPort=0 must never be written.)
+ */
+const NUMBER_RANGES: Record<string, [number, number]> = {
+  PublicPort: [1, 65535],
+  RCONPort: [1, 65535],
+  RESTAPIPort: [1, 65535],
+  ServerPlayerMaxNum: [1, 32],
+  CoopPlayerMaxNum: [1, 32],
+};
 
 /** Split the inner CSV, respecting double-quoted strings and nested parens. */
 function splitTopLevel(inner: string): string[] {
@@ -50,39 +84,35 @@ function parseValue(raw: string): PalOptionValue {
   const v = raw.trim();
   if (v.startsWith('"') && v.endsWith('"')) return v.slice(1, -1);
   if (/^-?\d+$/.test(v)) return parseInt(v, 10);
-  if (/^-?\d*\.\d+$/.test(v)) return parseFloat(v);
+  if (/^-?\d*\.\d+(e[-+]?\d+)?$/i.test(v)) return parseFloat(v);
   if (v === 'True') return true;
   if (v === 'False') return false;
-  return v; // enum token: None / All / PlayerDropItem / ...
+  return v; // enum / tuple token: None / All / (Steam,Xbox) ...
 }
 
-/**
- * In-memory, round-trippable view of PalWorldSettings.ini.
- */
 export class PalworldConfig {
   private lines: string[] = [];
+  private eol = '\n';
   private optionLineIndex = -1;
   private entries: Entry[] = [];
+  /** Problems found while applying a patch (shown to the user). */
+  readonly warnings: string[] = [];
 
   /** Load the active config; if it does not exist, seed from the default template. */
   static load(): PalworldConfig {
-    const active = configFile();
-    let text: string;
-    if (fs.existsSync(active)) {
-      text = fs.readFileSync(active, 'utf-8');
-    } else if (fs.existsSync(defaultConfigFile())) {
-      text = fs.readFileSync(defaultConfigFile(), 'utf-8');
-    } else {
-      // Minimal skeleton if nothing exists yet.
-      text =
-        '[/Script/Pal.PalGameWorldSettings]\nOptionSettings=(Difficulty=None,PublicPort=8211)\n';
-    }
+    const cfg = new PalworldConfig();
+    cfg.parse(readRawConfig());
+    return cfg;
+  }
+
+  static fromText(text: string): PalworldConfig {
     const cfg = new PalworldConfig();
     cfg.parse(text);
     return cfg;
   }
 
   private parse(text: string): void {
+    this.eol = text.includes('\r\n') ? '\r\n' : '\n';
     this.lines = text.split(/\r?\n/);
     this.optionLineIndex = this.lines.findIndex((l) => OPTION_RE.test(l));
     this.entries = [];
@@ -108,7 +138,16 @@ export class PalworldConfig {
     return e ? parseValue(e.raw) : undefined;
   }
 
-  /** All entries as a typed object. */
+  getString(key: string): string {
+    const v = this.get(key);
+    return v === undefined ? '' : String(v);
+  }
+
+  getNumber(key: string, fallback: number): number {
+    const v = Number(this.get(key));
+    return Number.isFinite(v) && v > 0 ? v : fallback;
+  }
+
   toObject(): PalOptions {
     const out: PalOptions = {};
     for (const e of this.entries) out[e.key] = parseValue(e.raw);
@@ -126,34 +165,48 @@ export class PalworldConfig {
   }
 
   setString(key: string, value: string): void {
+    if (value.includes('"')) {
+      this.warnings.push(`${key}: ダブルクォート(")は使えないため取り除きました。`);
+    }
     this.setRaw(key, `"${value.replace(/"/g, '')}"`, true);
   }
   setNumber(key: string, value: number): void {
+    const range = NUMBER_RANGES[key];
+    if (!Number.isFinite(value) || (range && (value < range[0] || value > range[1]))) {
+      this.warnings.push(
+        `${key}: ${value} は範囲外のため変更しませんでした` + (range ? `（${range[0]}〜${range[1]}）。` : '。'),
+      );
+      return;
+    }
     this.setRaw(key, String(value), false);
   }
   setBool(key: string, value: boolean): void {
     this.setRaw(key, value ? 'True' : 'False', false);
   }
-  /** Enum-style token (unquoted), e.g. Difficulty=None or DeathPenalty=All. */
+  /** Enum-style / tuple token (unquoted), e.g. DeathPenalty=All, CrossplayPlatforms=(Steam,Xbox). */
   setEnum(key: string, token: string): void {
-    this.setRaw(key, token, false);
+    const t = token.trim();
+    if (!/^[A-Za-z0-9_]+$|^\([A-Za-z0-9_,\s]*\)$/.test(t)) {
+      this.warnings.push(`${key}: "${t}" は使えない形式のため変更しませんでした。`);
+      return;
+    }
+    this.setRaw(key, t.replace(/\s+/g, ''), false);
   }
 
-  /** Apply a typed patch, inferring the on-disk form from the JS type and prior quoting. */
+  /** Apply a typed patch, inferring the on-disk form from the JS type, the known schema and prior quoting. */
   apply(patch: PalOptions): void {
     for (const [key, value] of Object.entries(patch)) {
       if (typeof value === 'boolean') this.setBool(key, value);
       else if (typeof value === 'number') this.setNumber(key, value);
       else {
         const prev = this.entries.find((e) => e.key === key);
-        // Preserve enum-ness: if the previous value was unquoted (an enum token), keep it unquoted.
-        if (prev && !prev.quoted) this.setEnum(key, value);
+        const unquoted = UNQUOTED_KEYS.has(key) || (prev !== undefined && !prev.quoted);
+        if (unquoted) this.setEnum(key, value);
         else this.setString(key, value);
       }
     }
   }
 
-  /** Rebuild the full file text with the OptionSettings line replaced. */
   serialize(): string {
     const inner = this.entries.map((e) => `${e.key}=${e.raw}`).join(',');
     const optionLine = `OptionSettings=(${inner})`;
@@ -161,16 +214,16 @@ export class PalworldConfig {
     if (this.optionLineIndex >= 0) {
       lines[this.optionLineIndex] = optionLine;
     } else {
-      lines.unshift('[/Script/Pal.PalGameWorldSettings]', optionLine);
+      // Keep the section header if present, otherwise add it.
+      const sec = lines.findIndex((l) => l.trim().toLowerCase() === SECTION.toLowerCase());
+      if (sec >= 0) lines.splice(sec + 1, 0, optionLine);
+      else lines.unshift(SECTION, optionLine);
     }
-    return lines.join('\n');
+    return lines.join(this.eol);
   }
 
-  /** Write back to the ACTIVE config file (creating the folder if needed). */
   save(): void {
-    const active = configFile();
-    fs.mkdirSync(path.dirname(active), { recursive: true });
-    fs.writeFileSync(active, this.serialize(), 'utf-8');
+    writeRawConfig(this.serialize());
   }
 }
 
@@ -179,12 +232,14 @@ export function readRawConfig(): string {
   const active = configFile();
   if (fs.existsSync(active)) return fs.readFileSync(active, 'utf-8');
   if (fs.existsSync(defaultConfigFile())) return fs.readFileSync(defaultConfigFile(), 'utf-8');
-  return '[/Script/Pal.PalGameWorldSettings]\nOptionSettings=(Difficulty=None,PublicPort=8211)\n';
+  return SKELETON;
 }
 
-/** Overwrite the active config with raw text. */
+/** Overwrite the active config with raw text (atomic). */
 export function writeRawConfig(text: string): void {
   const active = configFile();
   fs.mkdirSync(path.dirname(active), { recursive: true });
-  fs.writeFileSync(active, text, 'utf-8');
+  const tmp = `${active}.tmp`;
+  fs.writeFileSync(tmp, text, 'utf-8');
+  fs.renameSync(tmp, active);
 }

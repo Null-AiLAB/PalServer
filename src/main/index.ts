@@ -19,6 +19,7 @@ let isQuitting = false;
 // Single instance: focus the existing window instead of opening a second one.
 if (!app.requestSingleInstanceLock()) {
   app.quit();
+  process.exit(0);
 }
 app.on('second-instance', () => showWindow());
 
@@ -109,8 +110,20 @@ app.on('window-all-closed', () => {
   // Intentionally do nothing: the app lives in the tray until "完全に終了".
 });
 
-app.on('before-quit', () => {
+// Quitting (tray "完全に終了", update install, ...): save and stop the server
+// first instead of killing it mid-game.
+let shutdownDone = false;
+app.on('before-quit', (e) => {
   isQuitting = true;
-  serverManager.forceStop();
-  playitManager.forceStop();
+  if (shutdownDone) return;
+  e.preventDefault();
+  tray?.setToolTip('Palworld Server Manager - 停止中...');
+  void serverManager
+    .shutdownForQuit()
+    .catch(() => serverManager.forceStop())
+    .finally(() => {
+      playitManager.forceStop();
+      shutdownDone = true;
+      app.quit();
+    });
 });

@@ -36,9 +36,27 @@ export function serverDir(): string {
   return readSettings().serverDir || defaultServerDir();
 }
 
-/** Path to the server executable. */
+/** Path to the launcher shipped at the top of the server folder. */
 export function palServerExe(): string {
   return path.join(serverDir(), process.platform === 'win32' ? 'PalServer.exe' : 'PalServer.sh');
+}
+
+/**
+ * The real server binary. PalServer.exe is only a launcher that starts this in
+ * a separate console and returns, so we run this directly to keep the real PID
+ * (stop / crash detection / metrics). Current builds ship the "-Cmd" name; the
+ * plain name is kept for older builds.
+ */
+export function shippingExeCandidates(): string[] {
+  const bin = path.join(serverDir(), 'Pal', 'Binaries', 'Win64');
+  return [
+    path.join(bin, 'PalServer-Win64-Shipping-Cmd.exe'),
+    path.join(bin, 'PalServer-Win64-Shipping.exe'),
+  ];
+}
+
+export function shippingExe(): string | null {
+  return shippingExeCandidates().find((p) => fs.existsSync(p)) ?? null;
 }
 
 /** Active config file (the one the server actually reads). */
@@ -54,6 +72,21 @@ export function defaultConfigFile(): string {
 /** The save data folder (used for backups and world deletion). */
 export function saveDir(): string {
   return path.join(serverDir(), 'Pal', 'Saved', 'SaveGames');
+}
+
+/**
+ * WorldOption.sav files in the save folder. If one exists, Palworld reads most
+ * world settings (including AdminPassword, usually empty there) from it and
+ * ignores PalWorldSettings.ini.
+ */
+export function worldOptionFiles(): string[] {
+  const root = path.join(saveDir(), '0');
+  if (!fs.existsSync(root)) return [];
+  return fs
+    .readdirSync(root, { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .map((d) => path.join(root, d.name, 'WorldOption.sav'))
+    .filter((p) => fs.existsSync(p));
 }
 
 export function isInstalled(): boolean {

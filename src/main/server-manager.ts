@@ -1,5 +1,5 @@
 // Palworld dedicated server lifecycle: install/update via SteamCMD, launch
-// PalServer, and stop it gracefully over RCON.
+// PalServer, and stop it gracefully over the REST API.
 //
 // This replaces bedrock-server-manager's downloader.ts + server-manager.ts.
 // Key differences vs Bedrock:
@@ -9,7 +9,9 @@
 //
 // Adapted from bedrock-server-manager (MIT, Copyright (c) 2026 yuzum).
 
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import crypto from 'node:crypto';
+import dgram from 'node:dgram';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,18 +24,60 @@ import {
   defaultConfigFile,
   ensureDirs,
   isInstalled,
-  palServerExe,
   saveDir,
   serverDir,
+  shippingExe,
+  shippingExeCandidates,
   steamCmdExe,
   defaultSteamCmdDir,
+  worldOptionFiles,
 } from './paths';
-import { readSettings } from './settings';
+import { readSettings, writeSettings } from './settings';
 import { PalworldConfig } from './palworld-config';
 import * as rest from './rest-api';
 
 const PALWORLD_APPID = '2394010';
 const STEAMCMD_URL = 'https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip';
+
+/** Extra time the server gets to finish saving and exit after /shutdown. */
+const STOP_GRACE_MS = 60_000;
+const READY_TIMEOUT_MS = 120_000;
+const CRASH_WINDOW_MS = 10 * 60_000;
+const CRASH_MAX_RESTARTS = 3;
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** True if another process (e.g. a leftover PalServer) already holds the UDP game port. */
+function udpPortInUse(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const sock = dgram.createSocket('udp4');
+    sock.once('error', (e: NodeJS.ErrnoException) => {
+      sock.close();
+      resolve(e.code === 'EADDRINUSE' || e.code === 'EACCES');
+    });
+    sock.bind(port, () => sock.close(() => resolve(false)));
+  });
+}
+
+function killTree(child: ChildProcess): void {
+  if (child.pid === undefined) return;
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
+  } else {
+    child.kill('SIGKILL');
+  }
+}
+
+interface LaunchPlan {
+  port: number;
+  players: number;
+}
+
+export interface StopOptions {
+  /** Seconds the server waits (players see the message) before shutting down. */
+  waitSec?: number;
+  message?: string;
+}
 
 let logCounter = 0;
 function makeLog(text: string, source: LogSource): LogLine {
@@ -84,6 +128,8 @@ class ServerManager extends EventEmitter {
   private intentionalStop = false;
   private startedAt: number | null = null;
   private playersRefreshTimer: NodeJS.Timeout | null = null;
+  private stopPromise: Promise<StartResult> | null = null;
+  private crashTimes: number[] = [];
 
   getStatus(): ServerStatus {
     if (!isInstalled() && this.status === 'stopped') return 'not-installed';
@@ -94,6 +140,9 @@ class ServerManager extends EventEmitter {
   }
   getPid(): number | null {
     return this.child?.pid ?? null;
+  }
+  isRunning(): boolean {
+    return this.child !== null;
   }
 
   private setStatus(s: ServerStatus): void {
@@ -168,9 +217,35 @@ class ServerManager extends EventEmitter {
     this.log('SteamCMD の準備が完了しました。');
   }
 
+  private runSteamCmd(target: string): Promise<{ code: number | null; output: string }> {
+    return new Promise((resolve) => {
+      const args = [
+        '+force_install_dir', target,
+        '+login', 'anonymous',
+        '+app_update', PALWORLD_APPID, 'validate',
+        '+quit',
+      ];
+      let output = '';
+      const onData = (d: string) => {
+        output += d;
+        d.split(/\r?\n/).forEach((l) => l && this.log(l, 'steamcmd'));
+      };
+      const cmd = spawn(steamCmdExe(), args, { windowsHide: true });
+      cmd.stdout?.setEncoding('utf-8');
+      cmd.stderr?.setEncoding('utf-8');
+      cmd.stdout?.on('data', onData);
+      cmd.stderr?.on('data', onData);
+      cmd.on('exit', (code) => resolve({ code, output }));
+      cmd.on('error', (e) => resolve({ code: -1, output: `${output}\n${e.message}` }));
+    });
+  }
+
   /** Install or update the Palworld dedicated server. */
   async installOrUpdate(): Promise<StartResult> {
     if (this.child) return { ok: false, error: 'サーバー起動中は更新できません。先に停止してください。' };
+    if (this.status === 'installing' || this.status === 'updating') {
+      return { ok: false, error: 'すでに導入/更新中です。' };
+    }
     try {
       await this.ensureSteamCmd();
     } catch (err) {
@@ -184,37 +259,30 @@ class ServerManager extends EventEmitter {
     this.setStatus(isInstalled() ? 'updating' : 'installing');
     this.log(`SteamCMD で Palworld専用サーバー (App ${PALWORLD_APPID}) を導入/更新します...`);
 
-    return new Promise<StartResult>((resolve) => {
-      const args = [
-        '+force_install_dir', target,
-        '+login', 'anonymous',
-        '+app_update', PALWORLD_APPID, 'validate',
-        '+quit',
-      ];
-      const cmd = spawn(steamCmdExe(), args, { windowsHide: true });
-      cmd.stdout?.setEncoding('utf-8');
-      cmd.stderr?.setEncoding('utf-8');
-      cmd.stdout?.on('data', (d: string) => d.split(/\r?\n/).forEach((l) => l && this.log(l, 'steamcmd')));
-      cmd.stderr?.on('data', (d: string) => d.split(/\r?\n/).forEach((l) => l && this.log(l, 'steamcmd')));
-      cmd.on('exit', (code) => {
-        if (code === 0 && isInstalled()) {
-          this.seedConfig();
-          this.setStatus('stopped');
-          this.log('導入/更新が完了しました。');
-          resolve({ ok: true });
-        } else {
-          this.setStatus('error');
-          const msg = `SteamCMD が異常終了しました (code=${code}).`;
-          this.log(msg);
-          resolve({ ok: false, error: msg });
+    // SteamCMD often exits non-zero right after updating itself (first run),
+    // so judge success by its output + the installed files, and retry once.
+    const successRe = new RegExp(`Success! App '${PALWORLD_APPID}' (fully installed|already up to date)`, 'i');
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const { code, output } = await this.runSteamCmd(target);
+      if (isInstalled() && (code === 0 || successRe.test(output))) {
+        this.seedConfig();
+        if (!shippingExe()) {
+          this.log(`注意: サーバー本体 (${path.basename(shippingExeCandidates()[0])}) が見つかりません。`);
         }
-      });
-      cmd.on('error', (e) => {
-        this.setStatus('error');
-        this.log(`SteamCMD 実行エラー: ${e.message}`);
-        resolve({ ok: false, error: e.message });
-      });
-    });
+        this.setStatus('stopped');
+        this.log('導入/更新が完了しました。');
+        return { ok: true };
+      }
+      if (attempt === 1) {
+        this.log(`SteamCMD が終了しました (code=${code})。SteamCMD 自体の更新直後によく起きるため再実行します...`);
+      } else {
+        this.setStatus(isInstalled() ? 'stopped' : 'error');
+        const msg = `SteamCMD での導入/更新に失敗しました (code=${code})。空き容量とネット接続を確認してください。`;
+        this.log(msg);
+        return { ok: false, error: msg };
+      }
+    }
+    return { ok: false, error: 'unreachable' };
   }
 
   /** Copy DefaultPalWorldSettings.ini -> active config on first install. */
@@ -230,44 +298,96 @@ class ServerManager extends EventEmitter {
     }
   }
 
-  /** Make sure the REST API is enabled in the config so we can control the server. */
-  private ensureRestConfig(): void {
+  /**
+   * Make sure the server can be controlled over REST: an AdminPassword exists
+   * (generated if empty), and the ini has REST on with the same password.
+   * Also returns the port / player cap to pass on the command line.
+   */
+  private prepareConfig(): LaunchPlan {
     const s = readSettings();
-    if (s.restApiEnabled === false) return;
-    try {
-      const cfg = PalworldConfig.load();
+    const cfg = PalworldConfig.load();
+
+    if (s.restApiEnabled !== false) {
+      let pw = s.adminPassword ?? '';
+      if (!pw) {
+        // Prefer a password the user already put in the ini; otherwise generate one.
+        pw = cfg.getString('AdminPassword') || crypto.randomBytes(12).toString('base64url');
+        writeSettings({ adminPassword: pw });
+        this.log('管理者パスワードが未設定だったため設定しました（「サーバー設定」で確認・変更できます）。');
+      }
       cfg.setBool('RESTAPIEnabled', true);
       cfg.setNumber('RESTAPIPort', s.restApiPort ?? 8212);
-      if (s.adminPassword) cfg.setString('AdminPassword', s.adminPassword);
+      cfg.setString('AdminPassword', pw);
       cfg.save();
-    } catch (e) {
-      this.log(`REST API 設定の適用に失敗: ${(e as Error).message}`);
     }
+
+    for (const f of worldOptionFiles()) {
+      this.log(
+        `注意: ${f} があります。このファイルがあると PalWorldSettings.ini の多くの設定（管理者パスワード含む）が無視され、` +
+          'アプリから安全に停止できなくなります。設定が反映されない場合は、バックアップしてから削除してください。',
+      );
+    }
+
+    return {
+      port: cfg.getNumber('PublicPort', 8211),
+      players: cfg.getNumber('ServerPlayerMaxNum', 32),
+    };
   }
 
   // ------------------------------------------------------------------
   // Start / stop
   // ------------------------------------------------------------------
-  start(): StartResult {
+  async start(): Promise<StartResult> {
     if (this.child) return { ok: false, error: 'サーバーは既に起動しています。' };
+    if (this.status === 'installing' || this.status === 'updating') {
+      return { ok: false, error: '導入/更新中は起動できません。' };
+    }
     if (!isInstalled()) {
       const msg = 'サーバーが未インストールです。先に「インストール」を実行してください。';
       this.log(msg);
       return { ok: false, error: msg };
     }
 
-    this.ensureRestConfig();
-    // Launch the shipping executable directly when it exists. The PalServer.exe
-    // launcher spawns the real server in a *new* console (CMD) window that our
-    // flags can't suppress; running the shipping exe ourselves with
-    // windowsHide keeps it hidden and gives us the real server PID.
-    const shippingExe = path.join(serverDir(), 'Pal', 'Binaries', 'Win64', 'PalServer-Win64-Shipping.exe');
-    const exe = fs.existsSync(shippingExe) ? shippingExe : palServerExe();
+    // Run the real server binary directly. The PalServer.exe launcher starts it
+    // in a separate console and exits right away, which would leave the real
+    // server running but untracked (app shows "stopped", stop doesn't work).
+    const exe = shippingExe();
+    if (!exe) {
+      const msg =
+        `サーバー本体が見つかりません (${shippingExeCandidates().map((p) => path.basename(p)).join(' / ')})。` +
+        '「更新」を実行してファイルを修復してください。';
+      this.log(msg);
+      this.setStatus('error');
+      return { ok: false, error: msg };
+    }
+
+    let plan: LaunchPlan;
+    try {
+      plan = this.prepareConfig();
+    } catch (e) {
+      const msg = `設定ファイルの準備に失敗: ${(e as Error).message}`;
+      this.log(msg);
+      return { ok: false, error: msg };
+    }
+
+    if (await udpPortInUse(plan.port)) {
+      const msg =
+        `UDP ${plan.port} が使用中です。前回の PalServer が残っている可能性があります。` +
+        `タスクマネージャーで ${path.basename(exe)} を終了してから起動してください。`;
+      this.log(msg);
+      this.setStatus('error');
+      return { ok: false, error: msg };
+    }
+
     const cwd = serverDir();
     const settings = readSettings();
-    const userArgs = (settings.launchArgs ?? '').split(' ').filter(Boolean);
+    const userArgs = (settings.launchArgs ?? '').split(/\s+/).filter(Boolean);
     const has = (list: string[], flag: string) => list.some((a) => a.toLowerCase() === flag.toLowerCase());
+    const hasValue = (list: string[], name: string) => list.some((a) => a.toLowerCase().startsWith(`-${name}=`));
     const extra = [...userArgs];
+    // The listening port comes from -port= (PublicPort in the ini is only advertised).
+    if (!hasValue(extra, 'port')) extra.push(`-port=${plan.port}`);
+    if (!hasValue(extra, 'players')) extra.push(`-players=${plan.players}`);
     // Standard recommended performance trio for dedicated servers.
     if (settings.perfFlags !== false) {
       for (const f of ['-useperfthreads', '-NoAsyncLoadingThread', '-UseMultithreadForDS']) {
@@ -279,120 +399,132 @@ class ServerManager extends EventEmitter {
 
     this.intentionalStop = false;
     this.setStatus('starting');
-    this.log(`サーバーを起動します: ${exe}`);
+    this.log(`サーバーを起動します: ${exe} ${extra.join(' ')}`);
 
+    let child: ChildProcess;
     try {
-      this.child = spawn(exe, extra, {
+      child = spawn(exe, extra, {
         cwd,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     } catch (err) {
       this.setStatus('error');
-      this.child = null;
       return { ok: false, error: (err as Error).message };
     }
+    this.child = child;
 
-    this.child.stdout?.setEncoding('utf-8');
-    this.child.stderr?.setEncoding('utf-8');
-    this.child.stdout?.on('data', (d: string) => this.logServerChunk(d, 'stdout'));
-    this.child.stderr?.on('data', (d: string) => this.logServerChunk(d, 'stderr'));
-    this.child.on('error', (e) => {
+    child.stdout?.setEncoding('utf-8');
+    child.stderr?.setEncoding('utf-8');
+    child.stdout?.on('data', (d: string) => this.logServerChunk(d, 'stdout'));
+    child.stderr?.on('data', (d: string) => this.logServerChunk(d, 'stderr'));
+    child.on('error', (e) => {
       this.log(`プロセスエラー: ${e.message}`);
-      this.setStatus('error');
+      if (this.child === child) this.setStatus('error');
     });
-    this.child.on('exit', (code, signal) => this.onExit(code, signal));
+    child.on('exit', (code, signal) => this.onExit(child, code, signal));
 
-    this.waitUntilReady();
+    void this.waitUntilReady(child);
     return { ok: true };
   }
 
   /** Poll the REST API until the server answers, then mark it running. */
-  private waitUntilReady(): void {
-    const s = readSettings();
-    const deadline = Date.now() + 90_000;
-    // No admin password: REST auth is impossible, so just wait a few seconds.
-    if (s.restApiEnabled === false || !s.adminPassword) {
-      setTimeout(() => {
-        if (this.child && this.status === 'starting') {
-          this.startedAt = Date.now();
-          this.setStatus('running');
-          this.log('サーバーが起動しました。');
-        }
-      }, 8000);
-      return;
-    }
-
-    // Poll /info until it answers, or fall back after the deadline.
-    const tick = async () => {
-      if (!this.child || this.status !== 'starting') return;
+  private async waitUntilReady(child: ChildProcess): Promise<void> {
+    const deadline = Date.now() + READY_TIMEOUT_MS;
+    await sleep(3000);
+    while (this.child === child && this.status === 'starting') {
       try {
         await rest.info(2500);
         this.startedAt = Date.now();
         this.setStatus('running');
         this.log('サーバーが起動しました。');
         return;
-      } catch {
-        /* not ready yet */
-      }
-      if (Date.now() > deadline) {
-        if (this.child) {
+      } catch (e) {
+        if (Date.now() > deadline) {
           this.startedAt = Date.now();
           this.setStatus('running');
-          this.log('サーバーが起動しました（REST未確認）。');
-        }
-        return;
-      }
-      setTimeout(tick, 3000);
-    };
-    setTimeout(tick, 3000);
-  }
-
-  async stop(): Promise<StartResult> {
-    if (!this.child) return { ok: false, error: 'サーバーは起動していません。' };
-    this.intentionalStop = true;
-    this.setStatus('stopping');
-    const s = readSettings();
-
-    if (s.restApiEnabled !== false && s.adminPassword) {
-      this.log('REST API 経由で安全に停止します...');
-      try {
-        await rest.save();
-        await rest.shutdown(1, 'サーバーを停止します');
-      } catch (e) {
-        this.log(`安全な停止に失敗、強制停止を試みます: ${(e as Error).message}`);
-        try {
-          await rest.forceStop();
-        } catch {
-          /* fall through to force-kill */
+          this.log(
+            `サーバーは動いていますが REST API に応答がありません（${(e as Error).message}）。` +
+              '停止・プレイヤー一覧が使えない可能性があります。',
+          );
+          return;
         }
       }
+      await sleep(3000);
     }
-    // Force-kill safety net.
-    setTimeout(() => {
-      if (this.child) {
-        this.log('時間内に停止しなかったため強制終了します。');
-        this.child.kill();
-      }
-    }, 10_000);
-    return { ok: true };
   }
 
-  async restart(): Promise<StartResult> {
-    if (this.child) {
-      // Wait for the *stopped* status. stop() emits 'stopping' first, so a
-      // one-shot listener would be consumed by that and never see 'stopped';
-      // use a persistent listener that removes itself once the server is down.
-      const onStatus = (st: ServerStatus) => {
-        if (st === 'stopped') {
-          this.off('status', onStatus);
-          setTimeout(() => this.start(), 1000);
+  private waitForExit(child: ChildProcess): Promise<void> {
+    if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+    return new Promise((resolve) => child.once('exit', () => resolve()));
+  }
+
+  /**
+   * Save, ask the server to shut down, and resolve once the process has really
+   * exited. Force-kills only this same process, and only if it doesn't exit in
+   * time. (v0.2.1 armed a 10s kill timer that was never cleared, so a restart
+   * killed the NEW server 10s later without saving.)
+   */
+  stop(opts: StopOptions = {}): Promise<StartResult> {
+    const child = this.child;
+    if (!child) return Promise.resolve({ ok: false, error: 'サーバーは起動していません。' });
+    if (this.stopPromise) return this.stopPromise;
+
+    const waitSec = Math.max(1, Math.floor(opts.waitSec ?? 1));
+    const message = opts.message ?? 'サーバーを停止します';
+
+    this.stopPromise = (async (): Promise<StartResult> => {
+      this.intentionalStop = true;
+      this.setStatus('stopping');
+      const exited = this.waitForExit(child);
+      const s = readSettings();
+
+      let graceful = false;
+      if (s.restApiEnabled !== false && s.adminPassword) {
+        this.log('REST API 経由で安全に停止します...');
+        try {
+          await rest.save();
+          await rest.shutdown(waitSec, message);
+          graceful = true;
+        } catch (e) {
+          this.log(`安全な停止に失敗、強制停止を試みます: ${(e as Error).message}`);
+          try {
+            await rest.forceStop();
+          } catch {
+            /* fall through to kill */
+          }
         }
-      };
-      this.on('status', onStatus);
-      return this.stop();
+      } else {
+        this.log('REST API が使えないため、保存せずに停止します。');
+      }
+
+      const limit = graceful ? waitSec * 1000 + STOP_GRACE_MS : 10_000;
+      const inTime = await Promise.race([exited.then(() => true), sleep(limit).then(() => false)]);
+      if (!inTime && this.child === child) {
+        this.log('時間内に停止しなかったため強制終了します。');
+        killTree(child);
+        await exited;
+      }
+      return { ok: true };
+    })().finally(() => {
+      this.stopPromise = null;
+    });
+    return this.stopPromise;
+  }
+
+  async restart(opts: StopOptions = {}): Promise<StartResult> {
+    if (this.child) {
+      const r = await this.stop(opts);
+      if (!r.ok) return r;
+      await sleep(1500); // let the OS release the UDP port
     }
     return this.start();
+  }
+
+  /** App is quitting (tray quit / update install): save and stop if running. */
+  async shutdownForQuit(): Promise<void> {
+    if (!this.child) return;
+    await this.stop({ waitSec: 1 });
   }
 
   private restReady(): StartResult | null {
@@ -476,28 +608,42 @@ class ServerManager extends EventEmitter {
     }
   }
 
-  private onExit(code: number | null, signal: NodeJS.Signals | null): void {
+  private onExit(child: ChildProcess, code: number | null, signal: NodeJS.Signals | null): void {
+    if (this.child !== child) return; // stale process
     this.child = null;
     this.startedAt = null;
     this.log(`サーバープロセスが終了しました (code=${code ?? 'null'}, signal=${signal ?? 'null'})`);
 
-    const crashed = !this.intentionalStop && code !== 0;
-    if (crashed) {
-      this.setStatus('error');
-      if (readSettings().autoRestart) {
-        this.log('自動再起動が有効です。再起動します...');
-        setTimeout(() => this.start(), 1500);
-      }
-    } else {
-      this.setStatus('stopped');
-    }
+    const crashed = !this.intentionalStop;
     this.intentionalStop = false;
+    if (!crashed) {
+      this.setStatus('stopped');
+      return;
+    }
+
+    this.setStatus('error');
+    if (!readSettings().autoRestart) return;
+
+    // Back off, and give up on a crash loop instead of restarting forever.
+    const now = Date.now();
+    this.crashTimes = this.crashTimes.filter((t) => now - t < CRASH_WINDOW_MS);
+    this.crashTimes.push(now);
+    if (this.crashTimes.length > CRASH_MAX_RESTARTS) {
+      this.log(`10分間に${CRASH_MAX_RESTARTS}回以上落ちたため、自動再起動を止めました。ログを確認してください。`);
+      return;
+    }
+    const delay = 5000 * this.crashTimes.length;
+    this.log(`自動再起動が有効です。${delay / 1000}秒後に再起動します...`);
+    setTimeout(() => {
+      if (!this.child && this.status === 'error') void this.start();
+    }, delay);
   }
 
+  /** Last resort: kill without saving. */
   forceStop(): void {
     if (this.child) {
       this.intentionalStop = true;
-      this.child.kill();
+      killTree(this.child);
     }
   }
 
