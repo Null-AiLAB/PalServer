@@ -65,6 +65,13 @@ function uptime(ms: number): string {
   return `${h}h ${m}m`;
 }
 
+/** Green / amber / red by how much lag the ping usually means in play. */
+function pingColor(ms: number): string {
+  if (ms < 80) return 'text-emerald-400';
+  if (ms < 150) return 'text-amber-400';
+  return 'text-red-400';
+}
+
 export default function App() {
   const [status, setStatus] = useState<ServerStatus>('stopped');
   const [metrics, setMetrics] = useState<SystemMetrics>({ running: false, cpu: 0, memory: 0, uptime: 0 });
@@ -181,6 +188,14 @@ export default function App() {
   useEffect(() => {
     if (status !== 'running') setPlayers([]);
   }, [status]);
+
+  // Ping and level change while people play, so poll the roster every 10s
+  // while the server runs and the console tab (where the list lives) is open.
+  useEffect(() => {
+    if (status !== 'running' || tab !== 'console') return;
+    const t = setInterval(refreshPlayers, 10_000);
+    return () => clearInterval(t);
+  }, [status, tab, refreshPlayers]);
 
   const installed = status !== 'not-installed';
   const canStart = installed && (status === 'stopped' || status === 'error');
@@ -570,7 +585,22 @@ export default function App() {
                 ) : (
                   players.map((p, i) => (
                     <div key={`${p.userId ?? p.steamId ?? p.name}-${i}`} className="group rounded px-2 py-1.5 hover:bg-neutral-900">
-                      <div className="truncate text-neutral-100">{p.name}</div>
+                      <div className="flex items-baseline gap-2">
+                        <span className="truncate text-neutral-100">{p.name}</span>
+                        {p.level !== undefined && (
+                          <span className="shrink-0 text-xs text-neutral-400" title="キャラクターのレベル">
+                            Lv.{p.level}
+                          </span>
+                        )}
+                        {p.ping !== undefined && (
+                          <span
+                            className={`ml-auto shrink-0 font-mono text-xs ${pingColor(p.ping)}`}
+                            title="サーバーとの通信の往復時間。大きいほどラグを感じやすくなります。"
+                          >
+                            {Math.round(p.ping)}ms
+                          </span>
+                        )}
+                      </div>
                       <div className="flex items-center gap-1">
                         <span className="truncate font-mono text-xs text-neutral-500">{p.userId ?? p.steamId ?? '-'}</span>
                         {p.userId && (

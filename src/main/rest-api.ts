@@ -71,6 +71,8 @@ interface RawPlayer {
   playerId?: string;
   userId?: string;
   steamId?: string;
+  level?: number;
+  ping?: number;
 }
 interface PlayersResp {
   players?: RawPlayer[];
@@ -94,6 +96,8 @@ export async function players(): Promise<PlayerInfo[]> {
     playerId: p.playerId,
     steamId: p.steamId,
     userId: p.userId,
+    level: typeof p.level === 'number' ? p.level : undefined,
+    ping: typeof p.ping === 'number' && Number.isFinite(p.ping) ? p.ping : undefined,
   }));
 }
 

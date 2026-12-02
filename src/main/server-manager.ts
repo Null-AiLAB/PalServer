@@ -113,13 +113,14 @@ function fixBannerMojibake(line: string): string {
 
 /**
  * PalServer logs a line for every REST request it serves (e.g. "REST accessed
- * endpoint /v1/api/metrics OK"). The app itself polls /metrics every 2s and
- * probes /info while starting, so those lines flood the console with no value.
- * Filter out just those two background-probe endpoints; user-initiated calls
- * (announce/kick/ban/save/shutdown/players) still show as confirmation.
+ * endpoint /v1/api/metrics OK"). The app itself polls /metrics every 2s, probes
+ * /info while starting and refreshes /players every 10s (ping/level), so those
+ * lines flood the console with no value. Filter out just those background
+ * endpoints; user actions (announce/kick/ban/save/shutdown) still show as
+ * confirmation.
  */
 function isRestPollingNoise(line: string): boolean {
-  return /REST accessed endpoint \/v1\/api\/(metrics|info)\b/i.test(line);
+  return /REST accessed endpoint \/v1\/api\/(metrics|info|players)\b/i.test(line);
 }
 
 class ServerManager extends EventEmitter {

@@ -35,6 +35,8 @@ export interface PlayerInfo {
   playerId?: string;
   steamId?: string;
   userId?: string; // REST API id used for kick/ban (e.g. "steam_0123...")
+  level?: number; // in-game character level (REST /players)
+  ping?: number; // network round trip to the server (REST /players; the docs give no unit, shown as ms)
 }
 
 export interface BackupInfo {
