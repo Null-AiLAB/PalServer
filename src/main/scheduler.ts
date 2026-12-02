@@ -35,19 +35,21 @@ function broadcast(text: string): void {
   if (msg) void serverManager.announce(msg);
 }
 
-function runAction(action: ScheduleAction): void {
+async function runAction(action: ScheduleAction): Promise<void> {
   switch (action) {
     case 'start':
-      serverManager.start();
+      await serverManager.start();
       break;
     case 'stop':
-      void serverManager.stop();
+      await serverManager.stop();
       break;
     case 'restart':
-      void serverManager.restart();
+      // Back up first, so a bad restart never costs more than this cycle.
+      if (serverManager.isRunning()) await createBackup();
+      await serverManager.restart();
       break;
     case 'backup':
-      createBackup();
+      await createBackup();
       break;
   }
 }
@@ -97,9 +99,15 @@ function tick(): void {
       }
     }
 
-    // The action itself.
-    if (deltaSec === 0) {
-      fireOnce(`${occ}:action`, targetMs, () => runAction(e.action));
+    // The action itself. Accept a small late window: a 1s timer can skip a
+    // second when the PC is busy or resumes from sleep, and an exact === 0
+    // check would then silently miss the whole scheduled restart.
+    if (deltaSec <= 0 && deltaSec >= -30) {
+      fireOnce(`${occ}:action`, targetMs, () => {
+        runAction(e.action).catch(() => {
+          /* errors are logged by the managers */
+        });
+      });
     }
   }
 

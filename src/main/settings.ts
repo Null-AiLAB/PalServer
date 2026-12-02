@@ -11,6 +11,7 @@ const DEFAULTS: AppSettings = {
   perfFlags: true,
   restApiEnabled: true,
   restApiPort: 8212,
+  backupKeep: 20,
 };
 
 function file(): string {
@@ -33,7 +34,10 @@ export function writeSettings(patch: Partial<AppSettings>): AppSettings {
   const next = { ...readSettings(), ...patch };
   cache = next;
   try {
-    fs.writeFileSync(file(), JSON.stringify(next, null, 2), 'utf-8');
+    // atomic: a crash mid-write must not wipe every setting
+    const tmp = `${file()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf-8');
+    fs.renameSync(tmp, file());
   } catch {
     /* best effort */
   }

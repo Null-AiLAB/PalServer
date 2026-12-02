@@ -126,6 +126,7 @@ export interface AppSettings {
   playitAutoStart?: boolean;
   schedule?: ScheduleEntry[];
   setupComplete?: boolean;
+  backupKeep?: number; // how many backup zips to keep (0 = unlimited)
 }
 
 // ---- preload API surface (window.api) ----
